@@ -1,0 +1,496 @@
+#include <DFRobot_AirQualitySensor.h>
+#include <SoftwareSerial.h>
+#include <TinyGPS++.h>
+#include <Wire.h>
+
+//=====================================================
+// Sensor PM2.5 DFRobot
+//=====================================================
+
+DFRobot_AirQualitySensor pmSensor(&Wire, 0x19);
+
+//=====================================================
+// Comunicação com o sensor SDS011
+//=====================================================
+
+SoftwareSerial pmSerial(12, 13);   // RX, TX
+
+//=====================================================
+// Comunicação com o sensor MH-Z16
+//=====================================================
+
+SoftwareSerial co2Serial(17, 16);
+
+//=====================================================
+// Comunicação com o GPS NEO-6M
+// Utiliza a Serial1 do Arduino Mega
+// RX1 = pino 19
+// TX1 = pino 18
+//=====================================================
+
+TinyGPSPlus gps;
+
+//=====================================================
+// Variáveis do sensor NO
+//=====================================================
+
+float noOP1;
+float noOP2;
+float noDIF;
+
+//=====================================================
+// Variáveis do sensor NO2
+//=====================================================
+
+float no2OP1;
+float no2OP2;
+float no2DIF;
+
+//=====================================================
+// Variáveis do sensor SO2
+//=====================================================
+
+float so2OP1;
+float so2OP2;
+float so2DIF;
+
+//=====================================================
+// Variáveis do sensor CO
+//=====================================================
+
+float coOP1;
+float coOP2;
+float coDIF;
+
+//=====================================================
+// Variável do sensor CO2
+//=====================================================
+
+int co2PPM;
+
+//=====================================================
+// Variáveis do GPS
+//=====================================================
+
+double gpsLatitude = 0.0;
+double gpsLongitude = 0.0;
+double gpsAltitude = 0.0;
+double gpsVelocidade = 0.0;
+
+int gpsSatelites = 0;
+int gpsHDOP = 0;
+
+bool gpsValido = false;
+
+//=====================================================
+// Variáveis do sensor PM
+//=====================================================
+
+uint16_t pm1_DF= 0;
+uint16_t pm25_DF = 0;
+uint16_t pm10_DF = 0;
+
+//=====================================================
+// Variáveis do sensor PM (SDS011)
+//=====================================================
+
+float pm25_SDS;
+float pm10_SDS;
+
+//=====================================================
+// Leitura do sensor NO
+//=====================================================
+
+void lerNO()
+{
+    noOP1 = analogRead(A0) * (5.0 / 1023.0);
+    noOP2 = analogRead(A1) * (5.0 / 1023.0);
+
+    noDIF = noOP1 - noOP2;
+
+    Serial.println("===== NO =====");
+
+    Serial.print("OP1: ");
+    Serial.print(noOP1, 3);
+    Serial.println(" V");
+
+    Serial.print("OP2: ");
+    Serial.print(noOP2, 3);
+    Serial.println(" V");
+
+    Serial.print("DIF: ");
+    Serial.print(noDIF, 3);
+    Serial.println(" V");
+
+    Serial.println();
+}
+
+//=====================================================
+// Leitura do sensor NO2
+//=====================================================
+
+void lerNO2()
+{
+    no2OP1 = analogRead(A2) * (5.0 / 1023.0);
+    no2OP2 = analogRead(A3) * (5.0 / 1023.0);
+
+    no2DIF = no2OP1 - no2OP2;
+
+    Serial.println("===== NO2 =====");
+
+    Serial.print("OP1: ");
+    Serial.print(no2OP1, 3);
+    Serial.println(" V");
+
+    Serial.print("OP2: ");
+    Serial.print(no2OP2, 3);
+    Serial.println(" V");
+
+    Serial.print("DIF: ");
+    Serial.print(no2DIF, 3);
+    Serial.println(" V");
+
+    Serial.println();
+}
+//=====================================================
+// Leitura do sensor SO2
+//=====================================================
+
+void lerSO2()
+{
+    so2OP1 = analogRead(A4) * (5.0 / 1023.0);
+    so2OP2 = analogRead(A5) * (5.0 / 1023.0);
+
+    so2DIF = so2OP1 - so2OP2;
+
+    Serial.println("===== SO2 =====");
+
+    Serial.print("OP1: ");
+    Serial.print(so2OP1, 3);
+    Serial.println(" V");
+
+    Serial.print("OP2: ");
+    Serial.print(so2OP2, 3);
+    Serial.println(" V");
+
+    Serial.print("DIF: ");
+    Serial.print(so2DIF, 3);
+    Serial.println(" V");
+
+    Serial.println();
+}
+
+//=====================================================
+// Leitura do sensor CO
+//=====================================================
+
+void lerCO()
+{
+    coOP1 = analogRead(A7) * (5.0 / 1023.0);
+    coOP2 = analogRead(A8) * (5.0 / 1023.0);
+
+    coDIF = coOP1 - coOP2;
+
+    Serial.println("===== CO =====");
+
+    Serial.print("OP1: ");
+    Serial.print(coOP1, 3);
+    Serial.println(" V");
+
+    Serial.print("OP2: ");
+    Serial.print(coOP2, 3);
+    Serial.println(" V");
+
+    Serial.print("DIF: ");
+    Serial.print(coDIF, 3);
+    Serial.println(" V");
+
+    Serial.println();
+}
+
+
+//=====================================================
+// Leitura do sensor CO2 (MH-Z16)
+//=====================================================
+
+void lerCO2()
+{
+    byte comando[9] =
+    {
+        0xFF,
+        0x01,
+        0x86,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x79
+    };
+
+    byte resposta[9];
+
+    // Limpa o buffer da Serial2
+    while (Serial2.available())
+    {
+        Serial2.read();
+    }
+
+    // Envia o comando de leitura
+    Serial2.write(comando, 9);
+
+    // Aguarda o sensor responder
+    delay(100);
+
+    // Verifica se chegaram os 9 bytes
+    if (Serial2.available() >= 9)
+    {
+        for (byte i = 0; i < 9; i++)
+        {
+            resposta[i] = Serial2.read();
+        }
+
+        // Verifica se o pacote é válido
+        if (resposta[0] != 0xFF || resposta[1] != 0x86)
+        {
+            Serial.println("===== CO2 =====");
+            Serial.println("Pacote invalido.");
+            Serial.println();
+            return;
+        }
+
+        // Calcula o valor de CO2
+        co2PPM = resposta[2] * 256 + resposta[3];
+
+        Serial.println("===== CO2 =====");
+
+        Serial.print("CO2: ");
+        Serial.print(co2PPM);
+        Serial.println(" ppm");
+
+        Serial.println();
+    }
+    else
+    {
+        Serial.println("===== CO2 =====");
+        Serial.println("Erro na leitura.");
+        Serial.println();
+    }
+}
+
+//=====================================================
+// Leitura do GPS (NEO-6M)
+//=====================================================
+
+void lerGPS()
+{
+    while (Serial1.available())
+    {
+        gps.encode(Serial1.read());
+    }
+
+    if (gps.location.isUpdated())
+    {
+        gpsLatitude   = gps.location.lat();
+        gpsLongitude  = gps.location.lng();
+        gpsAltitude   = gps.altitude.meters();
+        gpsVelocidade = gps.speed.kmph();
+
+        gpsSatelites  = gps.satellites.value();
+        gpsHDOP       = gps.hdop.value();
+
+        gpsValido     = gps.location.isValid();
+    }
+
+    Serial.println("===== GPS =====");
+
+    if (gpsValido)
+    {
+        Serial.print("Latitude: ");
+        Serial.println(gpsLatitude, 6);
+
+        Serial.print("Longitude: ");
+        Serial.println(gpsLongitude, 6);
+
+        Serial.print("Altitude: ");
+        Serial.print(gpsAltitude);
+        Serial.println(" m");
+
+        Serial.print("Velocidade: ");
+        Serial.print(gpsVelocidade);
+        Serial.println(" km/h");
+
+        Serial.print("Satelites: ");
+        Serial.println(gpsSatelites);
+
+        Serial.print("HDOP: ");
+        Serial.println(gpsHDOP);
+    }
+    else
+    {
+        Serial.println("Sem posicao valida.");
+
+        Serial.print("Satelites: ");
+        Serial.println(gpsSatelites);
+    }
+
+    Serial.println();
+}
+
+
+
+//=====================================================
+// Leitura do sensor PM (SDS011)
+//=====================================================
+
+void lerPM_SDS()
+{
+    byte buffer[10];
+
+    while (pmSerial.available() >= 10)
+    {
+        if (pmSerial.read() == 0xAA)
+        {
+            buffer[0] = 0xAA;
+
+            for (int i = 1; i < 10; i++)
+            {
+                buffer[i] = pmSerial.read();
+            }
+
+            if (buffer[1] == 0xC0)
+            {
+                uint16_t pm25Raw = buffer[2] | (buffer[3] << 8);
+                uint16_t pm10Raw = buffer[4] | (buffer[5] << 8);
+
+                pm25_SDS = pm25Raw / 10.0;
+                pm10_SDS = pm10Raw / 10.0;
+
+                Serial.println("===== PM-SDS =====");
+
+                Serial.print("PM2.5: ");
+                Serial.print(pm25_SDS);
+                Serial.println(" ug/m3");
+
+                Serial.print("PM10: ");
+                Serial.print(pm10_SDS);
+                Serial.println(" ug/m3");
+
+                Serial.println();
+
+                return;
+            }
+        }
+    }
+
+    Serial.println("===== PM =====");
+    Serial.println("Erro na leitura.");
+    Serial.println();
+}
+
+//=====================================================
+// Leitura do sensor PM DF-ROBOT
+//=====================================================
+
+void lerPM_DFROBOT()
+{
+    // Inicializa apenas na primeira vez
+    static bool iniciado = false;
+
+    if (!iniciado)
+    {
+        Wire.begin();
+
+        while (!pmSensor.begin())
+        {
+            Serial.println("Erro ao iniciar sensor PM.");
+            delay(1000);
+        }
+
+        Serial.println("Sensor PM inicializado.");
+        Serial.println();
+
+        iniciado = true;
+    }
+
+    //==============================
+    // Leitura das partículas
+    //==============================
+
+    pm1_DF  = pmSensor.gainParticleConcentration_ugm3(PARTICLE_PM1_0_STANDARD);
+    pm25_DF = pmSensor.gainParticleConcentration_ugm3(PARTICLE_PM2_5_STANDARD);
+    pm10_DF = pmSensor.gainParticleConcentration_ugm3(PARTICLE_PM10_STANDARD);
+
+    //==============================
+    // Impressão
+    //==============================
+
+    Serial.println("===== PM DF-ROBOT =====");
+
+    Serial.print("PM1.0: ");
+    Serial.print(pm1_DF);
+    Serial.println(" ug/m3");
+
+    Serial.print("PM2.5: ");
+    Serial.print(pm25_DF);
+    Serial.println(" ug/m3");
+
+    Serial.print("PM10: ");
+    Serial.print(pm10_DF);
+    Serial.println(" ug/m3");
+
+    Serial.println();
+}
+
+//=====================================================
+// Setup
+//=====================================================
+
+void setup()
+{
+    Wire.begin();
+
+    Serial.begin(115200);
+
+    // Comunicação com o MH-Z16
+    Serial2.begin(9600);
+
+    // Comunicação com o GPS
+    Serial1.begin(9600);
+
+    // Comunicaçao com sensor pm sds
+    pmSerial.begin(9600);
+
+    Serial.println("==========================================");
+    Serial.println(" Inicio");
+    Serial.println("==========================================");
+    Serial.println();
+}
+
+//=====================================================
+// Loop
+//=====================================================
+
+void loop()
+{
+    lerNO();
+
+    lerNO2();
+
+    lerSO2();
+
+    lerCO();
+
+    lerCO2();
+
+    lerGPS();
+
+    lerPM_DFROBOT();
+
+    lerPM_SDS();
+
+    Serial.println("------------------------------------------");
+    Serial.println();
+
+    delay(1000);
+}
