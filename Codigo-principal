@@ -1,7 +1,14 @@
 #include <DFRobot_AirQualitySensor.h>
 #include <SoftwareSerial.h>
+#include "DFRobot_SHT20.h"
 #include <TinyGPS++.h>
 #include <Wire.h>
+
+//=====================================================
+// Sensor TEMPERATURA E HUMIDADE
+//=====================================================
+
+DFRobot_SHT20 sht20;
 
 //=====================================================
 // Sensor PM2.5 DFRobot
@@ -14,12 +21,6 @@ DFRobot_AirQualitySensor pmSensor(&Wire, 0x19);
 //=====================================================
 
 SoftwareSerial pmSerial(12, 13);   // RX, TX
-
-//=====================================================
-// Comunicação com o sensor MH-Z16
-//=====================================================
-
-SoftwareSerial co2Serial(17, 16);
 
 //=====================================================
 // Comunicação com o GPS NEO-6M
@@ -96,6 +97,13 @@ uint16_t pm10_DF = 0;
 
 float pm25_SDS;
 float pm10_SDS;
+
+//=====================================================
+// Variáveis do sensor SHT20
+//=====================================================
+
+float temperaturaSHT = 0.0;
+float umidadeSHT = 0.0;
 
 //=====================================================
 // Leitura do sensor NO
@@ -443,6 +451,28 @@ void lerPM_DFROBOT()
 }
 
 //=====================================================
+// Leitura e exibição do sensor SHT20
+//=====================================================
+
+void lerSHT20()
+{
+    float temperatura = sht20.readTemperature();
+    float umidade = sht20.readHumidity();
+
+    Serial.println("===== SHT20 =====");
+
+    Serial.print("Temperatura: ");
+    Serial.print(temperatura, 2);
+    Serial.println(" °C");
+
+    Serial.print("Umidade: ");
+    Serial.print(umidade, 2);
+    Serial.println(" %");
+
+    Serial.println();
+}
+
+//=====================================================
 // Setup
 //=====================================================
 
@@ -460,6 +490,13 @@ void setup()
 
     // Comunicaçao com sensor pm sds
     pmSerial.begin(9600);
+
+    //=====================================================
+    // Inicialização do SHT20
+    //=====================================================
+
+    sht20.initSHT20();
+    delay(100);
 
     Serial.println("==========================================");
     Serial.println(" Inicio");
@@ -488,6 +525,8 @@ void loop()
     lerPM_DFROBOT();
 
     lerPM_SDS();
+
+    lerSHT20();
 
     Serial.println("------------------------------------------");
     Serial.println();
