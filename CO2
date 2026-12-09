@@ -1,0 +1,539 @@
+
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <ModbusMaster.h>
+#include <SPI.h>
+#include <SD.h>
+#include <time.h>
+#include <math.h>
+#include <string.h>
+
+// =====================================================
+// CONFIGURACOES GERAIS
+// =====================================================
+
+#define ENVIAR_PLANILHA true
+
+// Wi-Fi MUDAR
+const char* WIFI_SSID  = "LARAMG_2.4G";
+const char* WIFI_SENHA = "laramg10";
+
+// Google Apps Script NAO MUDAR
+const char* SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwZEAHHWokd_fIj6Pjc99hae1HaFq_vqVPfAT0AOvXbg-kJxKtXNGqWuhGQS2B21qfsoA/exec";
+const char* CHAVE = "laramg10";
+
+// Intervalo entre leituras 
+const unsigned long INTERVALO_MS = 600000;
+
+// =====================================================
+// PINOS DO MODULO RS485
+// =====================================================
+
+#define RX_PIN 25
+#define TX_PIN 26
+
+#define SLAVE_ID 1
+#define REG_INICIAL 9728
+
+// =====================================================
+// PINOS DO MODULO MICRO SD
+// =====================================================
+
+#define SD_CS   5
+#define SD_SCK  18
+#define SD_MISO 19
+#define SD_MOSI 23
+
+#define ARQUIVO_SD "/dados.csv"
+
+// =====================================================
+// OBJETOS
+// =====================================================
+
+HardwareSerial rs485(1);
+ModbusMaster node;
+
+File arquivo;
+
+unsigned long ultimaLeitura = 0;
+
+bool sdDisponivel = false;
+
+// =====================================================
+// CONVERSAO DOS REGISTRADORES MODBUS
+// =====================================================
+
+uint16_t troca16(uint16_t v) {
+  return (v >> 8) | (v << 8);
+}
+
+float registrosParaFloat(uint16_t r0, uint16_t r1) {
+
+  uint32_t bits =
+    ((uint32_t)troca16(r1) << 16) |
+    troca16(r0);
+
+  float f;
+
+  memcpy(&f, &bits, sizeof(f));
+
+  return f;
+}
+
+// =====================================================
+// DATA E HORA
+// =====================================================
+
+String obterDataHora() {
+
+  struct tm timeinfo;
+
+  if (getLocalTime(&timeinfo, 100)) {
+
+    // Evita registrar datas incorretas antes da
+    // sincronizacao do relogio pela internet.
+
+    if (timeinfo.tm_year >= (2024 - 1900)) {
+
+      char buffer[25];
+
+      strftime(
+        buffer,
+        sizeof(buffer),
+        "%Y-%m-%d %H:%M:%S",
+        &timeinfo
+      );
+
+      return String(buffer);
+    }
+  }
+
+  return "SEM_HORARIO";
+}
+
+// =====================================================
+// INICIALIZACAO DO CARTAO SD
+// =====================================================
+
+bool iniciarCartaoSD() {
+
+  Serial.println();
+  Serial.println("================================");
+  Serial.println(" INICIALIZANDO CARTAO MICRO SD");
+  Serial.println("================================");
+
+  SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+
+  if (!SD.begin(SD_CS, SPI)) {
+
+    Serial.println("[ERRO] Cartao SD nao reconhecido!");
+    Serial.println("[AVISO] O sistema continuara sem gravacao local.");
+
+    return false;
+  }
+
+  Serial.println("[OK] Cartao SD reconhecido!");
+
+  uint64_t tamanho = SD.cardSize();
+
+  Serial.print("Capacidade: ");
+  Serial.print((uint32_t)(tamanho / (1024 * 1024)));
+  Serial.println(" MB");
+
+  Serial.println("[OK] Sistema de armazenamento pronto!");
+
+  return true;
+}
+
+// =====================================================
+// GRAVACAO DOS DADOS NO CARTAO SD
+// =====================================================
+
+bool salvarNoSD(float temp, float co2, float umid) {
+
+  if (!sdDisponivel) {
+
+    Serial.println("[ERRO] Gravacao SD indisponivel!");
+
+    return false;
+  }
+
+  arquivo = SD.open(ARQUIVO_SD, FILE_APPEND);
+
+  if (!arquivo) {
+
+    Serial.println("[ERRO] Nao foi possivel abrir dados.csv!");
+
+    return false;
+  }
+
+  // Se o arquivo estiver vazio, cria o cabecalho CSV.
+
+  if (arquivo.size() == 0) {
+
+    arquivo.println(
+      "data_hora,tempo_ms,temperatura_C,co2_ppm,umidade_pct"
+    );
+  }
+
+  String horario = obterDataHora();
+
+  // Registra os dados.
+
+  arquivo.print(horario);
+  arquivo.print(",");
+
+  arquivo.print(millis());
+  arquivo.print(",");
+
+  arquivo.print(temp, 1);
+  arquivo.print(",");
+
+  arquivo.print(co2, 0);
+  arquivo.print(",");
+
+  arquivo.println(umid, 1);
+
+  arquivo.flush();
+  arquivo.close();
+
+  Serial.println();
+  Serial.println("[SD] Dados gravados com sucesso!");
+
+  return true;
+}
+
+// =====================================================
+// CONEXAO WIFI
+// =====================================================
+
+#if ENVIAR_PLANILHA
+
+bool conectarWifi() {
+
+  if (WiFi.status() == WL_CONNECTED) {
+    return true;
+  }
+
+  WiFi.mode(WIFI_STA);
+
+  WiFi.begin(WIFI_SSID, WIFI_SENHA);
+
+  Serial.print("Conectando ao Wi-Fi");
+
+  unsigned long inicio = millis();
+
+  while (
+    WiFi.status() != WL_CONNECTED &&
+    millis() - inicio < 20000
+  ) {
+
+    delay(500);
+
+    Serial.print(".");
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+
+    Serial.println(" conectado!");
+
+    Serial.print("IP local: ");
+    Serial.println(WiFi.localIP());
+
+    // Sincroniza o horario pelo NTP.
+    // Fuso horario de Brasilia: UTC-3.
+
+    configTime(
+      -3 * 3600,
+      0,
+      "pool.ntp.org",
+      "time.google.com"
+    );
+
+    Serial.println("Sincronizando horario...");
+
+    struct tm timeinfo;
+
+    if (getLocalTime(&timeinfo, 5000)) {
+
+      Serial.println("[OK] Horario sincronizado!");
+
+    } else {
+
+      Serial.println("[AVISO] Horario NTP indisponivel.");
+    }
+
+    return true;
+
+  } else {
+
+    Serial.println(" falhou!");
+
+    return false;
+  }
+}
+
+// =====================================================
+// ENVIO AO GOOGLE SHEETS
+// =====================================================
+
+bool enviarParaPlanilha(float temp, float co2, float umid) {
+
+  if (!conectarWifi()) {
+
+    Serial.println("[NUVEM] Envio cancelado: sem Wi-Fi.");
+
+    return false;
+  }
+
+  WiFiClientSecure client;
+
+  client.setInsecure();
+
+  HTTPClient http;
+
+  String url = String(SCRIPT_URL) +
+               "?key=" + CHAVE +
+               "&temp=" + String(temp, 1) +
+               "&co2=" + String(co2, 0) +
+               "&umid=" + String(umid, 1);
+
+  Serial.println();
+  Serial.println("[NUVEM] Enviando dados ao Google Sheets...");
+
+  http.begin(client, url);
+
+  http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+
+  http.setTimeout(15000);
+
+  int codigo = http.GET();
+
+  String resposta = http.getString();
+
+  http.end();
+
+  Serial.printf(
+    "[NUVEM] HTTP %d | Resposta: %s\n",
+    codigo,
+    resposta.c_str()
+  );
+
+  if (codigo == 200 && resposta.startsWith("OK")) {
+
+    Serial.println("[OK] Dados enviados para a nuvem!");
+
+    return true;
+  }
+
+  Serial.println("[ERRO] Falha no envio para a nuvem!");
+
+  return false;
+}
+
+#endif
+
+// =====================================================
+// SETUP
+// =====================================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  delay(500);
+
+  Serial.println();
+  Serial.println("========================================");
+  Serial.println("       AcquaSensor-CO2");
+  Serial.println(" SISTEMA DE AQUISICAO DE DADOS");
+  Serial.println("========================================");
+
+  Serial.printf("Slave ID: %d\n", SLAVE_ID);
+
+  Serial.printf("Registro: %d\n", REG_INICIAL);
+
+  Serial.printf("RX / TX RS485: %d / %d\n", RX_PIN, TX_PIN);
+
+  Serial.printf("Intervalo: %lu ms\n", INTERVALO_MS);
+
+  Serial.printf(
+    "Enviar para nuvem: %s\n",
+    ENVIAR_PLANILHA ? "SIM" : "NAO"
+  );
+
+  // Inicializa comunicacao RS485.
+
+  Serial.println("\nInicializando RS485...");
+
+  rs485.begin(9600, SERIAL_8N1, RX_PIN, TX_PIN);
+
+  node.begin(SLAVE_ID, rs485);
+
+  Serial.println("[OK] RS485 inicializado!");
+
+  // Inicializa cartao SD.
+
+  sdDisponivel = iniciarCartaoSD();
+
+  // Inicializa Wi-Fi.
+
+#if ENVIAR_PLANILHA
+
+  Serial.println("\nInicializando Wi-Fi...");
+
+  conectarWifi();
+
+#endif
+
+  // Primeira leitura imediatamente.
+
+  ultimaLeitura = millis() - INTERVALO_MS;
+
+  Serial.println();
+  Serial.println("========================================");
+  Serial.println(" SISTEMA PRONTO PARA AQUISICAO!");
+  Serial.println("========================================");
+}
+
+// =====================================================
+// LOOP PRINCIPAL
+// =====================================================
+
+void loop() {
+
+  // Controla o intervalo de leitura.
+
+  if (millis() - ultimaLeitura < INTERVALO_MS) {
+    return;
+  }
+
+  ultimaLeitura = millis();
+
+  Serial.println();
+  Serial.println("========================================");
+  Serial.println("          NOVA LEITURA");
+  Serial.println("========================================");
+
+  // =================================================
+  // LEITURA MODBUS
+  // =================================================
+
+  uint8_t r = node.readHoldingRegisters(REG_INICIAL, 6);
+
+  if (r != node.ku8MBSuccess) {
+
+    Serial.printf("Erro Modbus: 0x%02X\n", r);
+
+    Serial.println("[AVISO] Medicao nao registrada.");
+
+    return;
+  }
+
+  // Mostra registradores brutos.
+
+  Serial.print("Registradores: ");
+
+  for (uint8_t i = 0; i < 6; i++) {
+
+    Serial.printf(
+      "0x%04X ",
+      node.getResponseBuffer(i)
+    );
+  }
+
+  Serial.println();
+
+  // =================================================
+  // CONVERSAO DOS DADOS
+  // =================================================
+
+  float temp = registrosParaFloat(
+    node.getResponseBuffer(0),
+    node.getResponseBuffer(1)
+  );
+
+  float co2 = registrosParaFloat(
+    node.getResponseBuffer(2),
+    node.getResponseBuffer(3)
+  );
+
+  float umid = registrosParaFloat(
+    node.getResponseBuffer(4),
+    node.getResponseBuffer(5)
+  );
+
+  // Verifica leituras invalidas.
+
+  if (isnan(temp) || isnan(co2) || isnan(umid) ||
+      !isfinite(temp) || !isfinite(co2) || !isfinite(umid)) {
+
+    Serial.println("[ERRO] Leitura invalida. Ignorando dados.");
+
+    return;
+  }
+
+  // =================================================
+  // EXIBICAO DOS DADOS
+  // =================================================
+
+  Serial.println();
+  Serial.println("----- MEDICOES -----");
+
+  Serial.printf("Temperatura: %.1f C\n", temp);
+
+  Serial.printf("CO2: %.0f ppm\n", co2);
+
+  Serial.printf("Umidade: %.1f %%\n", umid);
+
+  // =================================================
+  // PRIMEIRO: GRAVAR NO CARTAO SD
+  // =================================================
+
+  Serial.println();
+  Serial.println("----- ARMAZENAMENTO LOCAL -----");
+
+  bool salvouSD = salvarNoSD(temp, co2, umid);
+
+  if (salvouSD) {
+
+    Serial.println("[OK] Registro armazenado localmente!");
+
+  } else {
+
+    Serial.println("[ERRO] Nao foi possivel armazenar no SD!");
+  }
+
+  // =================================================
+  // SEGUNDO: ENVIAR PARA A NUVEM
+  // =================================================
+
+#if ENVIAR_PLANILHA
+
+  Serial.println();
+  Serial.println("----- ARMAZENAMENTO NA NUVEM -----");
+
+  bool enviouNuvem = enviarParaPlanilha(temp, co2, umid);
+
+  if (enviouNuvem) {
+
+    Serial.println("[OK] Registro enviado para a nuvem!");
+
+  } else {
+
+    Serial.println("[AVISO] Registro nao enviado para a nuvem.");
+    Serial.println("[INFO] A medicao continua salva no cartao SD.");
+  }
+
+#endif
+
+  // =================================================
+  // FIM DA AQUISICAO
+  // =================================================
+
+  Serial.println();
+  Serial.println("========================================");
+  Serial.println("       CICLO DE AQUISICAO CONCLUIDO");
+  Serial.println("========================================");
+}
